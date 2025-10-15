@@ -1,0 +1,248 @@
+---
+- name: Install and configure ClamAV antivirus
+  hosts: localhost
+  become: yes
+  vars:
+    clamav_config_dir: /etc/clamav
+    clamav_log_dir: /var/log/clamav
+    clamav_db_dir: /var/lib/clamav
+    
+  tasks:
+    - name: Update package cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install ClamAV packages
+      apt:
+        name:
+          - clamav
+          - clamav-daemon
+          - clamav-freshclam
+        state: present
+
+    - name: Stop ClamAV services for initial configuration
+      systemd:
+        name: "{{ item }}"
+        state: stopped
+      loop:
+        - clamav-freshclam
+        - clamav-daemon
+      ignore_errors: yes
+
+    - name: Update ClamAV virus definitions
+      command: freshclam
+      register: freshclam_result
+      failed_when: freshclam_result.rc != 0 and "locked" not in freshclam_result.stderr
+      changed_when: freshclam_result.rc == 0
+
+    - name: Configure freshclam.conf
+      lineinfile:
+        path: /etc/clamav/freshclam.conf
+        regexp: '^Example'
+        state: absent
+      notify: restart freshclam
+
+    - name: Configure clamd.conf
+      lineinfile:
+        path: /etc/clamav/clamd.conf
+        regexp: '^Example'
+        state: absent
+      notify: restart clamav-daemon
+
+    - name: Set LocalSocket in clamd.conf
+      lineinfile:
+        path: /etc/clamav/clamd.conf
+        regexp: '^#?LocalSocket'
+        line: 'LocalSocket /var/run/clamav/clamd.ctl'
+        state: present
+      notify: restart clamav-daemon
+
+    - name: Set user in clamd.conf
+      lineinfile:
+        path: /etc/clamav/clamd.conf
+        regexp: '^#?User'
+        line: 'User clamav'
+        state: present
+      notify: restart clamav-daemon
+
+    - name: Enable scan logging
+      lineinfile:
+        path: /etc/clamav/clamd.conf
+        regexp: '^#?LogFile'
+        line: 'LogFile /var/log/clamav/clamav.log'
+        state: present
+      notify: restart clamav-daemon
+
+    - name: Enable time logging
+      lineinfile:
+        path: /etc/clamav/clamd.conf
+        regexp: '^#?LogTime'
+        line: 'LogTime yes'
+        state: present
+      notify: restart clamav-daemon
+
+    - name: Set log file size limit
+      lineinfile:
+        path: /etc/clamav/clamd.conf
+        regexp: '^#?LogFileMaxSize'
+        line: 'LogFileMaxSize 10M'
+        state: present
+      notify: restart clamav-daemon
+
+    - name: Enable log rotation
+      lineinfile:
+        path: /etc/clamav/clamd.conf
+        regexp: '^#?LogRotate'
+        line: 'LogRotate yes'
+        state: present
+      notify: restart clamav-daemon
+
+    - name: Create ClamAV log directory
+      file:
+        path: "{{ clamav_log_dir }}"
+        state: directory
+        owner: clamav
+        group: clamav
+        mode: '0755'
+
+    - name: Create ClamAV log file
+      file:
+        path: "{{ clamav_log_dir }}/clamav.log"
+        state: touch
+        owner: clamav
+        group: clamav
+        mode: '0644'
+
+    - name: Start and enable ClamAV services
+      systemd:
+        name: "{{ item }}"
+        state: started
+        enabled: yes
+        daemon_reload: yes
+      loop:
+        - clamav-freshclam
+        - clamav-daemon
+
+    - name: Create daily scan script
+      copy:
+        content: |
+          #!/bin/bash
+          # Daily ClamAV scan script
+          
+          SCAN_DIR="/"
+          LOG_FILE="/var/log/clamav/daily-scan.log"
+          QUARANTINE_DIR="/var/quarantine"
+          
+          # Create quarantine directory if it doesn't exist
+          mkdir -p "$QUARANTINE_DIR"
+          
+          # Run the scan
+          echo "$(date): Starting daily ClamAV scan" >> "$LOG_FILE"
+          clamscan -r -i --move="$QUARANTINE_DIR" --exclude-dir="^/sys" --exclude-dir="^/proc" --exclude-dir="^/dev" --exclude-dir="^/run" --exclude-dir="^/tmp" "$SCAN_DIR" >> "$LOG_FILE" 2>&1
+          
+          SCAN_RESULT=$?
+          if [ $SCAN_RESULT -eq 0 ]; then
+              echo "$(date): Scan completed successfully - no threats found" >> "$LOG_FILE"
+          elif [ $SCAN_RESULT -eq 1 ]; then
+              echo "$(date): Threats found and moved to quarantine" >> "$LOG_FILE"
+              # You could add email notification here
+          else
+              echo "$(date): Scan failed with error code $SCAN_RESULT" >> "$LOG_FILE"
+          fi
+          
+          echo "$(date): Scan finished" >> "$LOG_FILE"
+          echo "----------------------------------------" >> "$LOG_FILE"
+        dest: /usr/local/bin/clamav-daily-scan.sh
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Create weekly full system scan script
+      copy:
+        content: |
+          #!/bin/bash
+          # Weekly comprehensive ClamAV scan script
+          
+          SCAN_DIR="/"
+          LOG_FILE="/var/log/clamav/weekly-scan.log"
+          QUARANTINE_DIR="/var/quarantine"
+          
+          # Create quarantine directory if it doesn't exist
+          mkdir -p "$QUARANTINE_DIR"
+          
+          # Run comprehensive scan
+          echo "$(date): Starting weekly comprehensive ClamAV scan" >> "$LOG_FILE"
+          clamscan -r -i --bell --move="$QUARANTINE_DIR" --exclude-dir="^/sys" --exclude-dir="^/proc" --exclude-dir="^/dev" --exclude-dir="^/run" "$SCAN_DIR" >> "$LOG_FILE" 2>&1
+          
+          SCAN_RESULT=$?
+          if [ $SCAN_RESULT -eq 0 ]; then
+              echo "$(date): Weekly scan completed successfully - no threats found" >> "$LOG_FILE"
+          elif [ $SCAN_RESULT -eq 1 ]; then
+              echo "$(date): Threats found and moved to quarantine" >> "$LOG_FILE"
+              # You could add email notification here
+          else
+              echo "$(date): Weekly scan failed with error code $SCAN_RESULT" >> "$LOG_FILE"
+          fi
+          
+          echo "$(date): Weekly scan finished" >> "$LOG_FILE"
+          echo "========================================" >> "$LOG_FILE"
+        dest: /usr/local/bin/clamav-weekly-scan.sh
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Setup cron job for daily scan
+      cron:
+        name: "ClamAV daily scan"
+        minute: "0"
+        hour: "2"
+        job: "/usr/local/bin/clamav-daily-scan.sh"
+        user: root
+
+    - name: Setup cron job for weekly comprehensive scan
+      cron:
+        name: "ClamAV weekly scan"
+        minute: "0"
+        hour: "3"
+        weekday: "0"
+        job: "/usr/local/bin/clamav-weekly-scan.sh"
+        user: root
+
+    - name: Create quarantine directory
+      file:
+        path: /var/quarantine
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Check ClamAV daemon status
+      command: systemctl is-active clamav-daemon
+      register: clamav_status
+      changed_when: false
+      failed_when: false
+
+    - name: Display ClamAV status
+      debug:
+        msg: "ClamAV daemon status: {{ clamav_status.stdout }}"
+
+    - name: Test ClamAV installation
+      command: clamdscan --version
+      register: clamav_version
+      changed_when: false
+
+    - name: Display ClamAV version
+      debug:
+        var: clamav_version.stdout_lines
+
+  handlers:
+    - name: restart freshclam
+      systemd:
+        name: clamav-freshclam
+        state: restarted
+
+    - name: restart clamav-daemon
+      systemd:
+        name: clamav-daemon
+        state: restarted

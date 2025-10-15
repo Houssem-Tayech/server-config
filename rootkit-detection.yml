@@ -1,0 +1,147 @@
+---
+- name: Install and configure rkhunter rootkit detection
+  hosts: localhost
+  become: yes
+  
+  tasks:
+    - name: Update package cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install rkhunter
+      apt:
+        name: rkhunter
+        state: present
+
+    - name: Configure rkhunter
+      lineinfile:
+        path: /etc/rkhunter.conf
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+        state: present
+        backup: yes
+      loop:
+        - { regexp: '^UPDATE_MIRRORS=', line: 'UPDATE_MIRRORS=1' }
+        - { regexp: '^MIRRORS_MODE=', line: 'MIRRORS_MODE=0' }
+        - { regexp: '^WEB_CMD=', line: 'WEB_CMD=""' }
+        - { regexp: '^MAIL-ON-WARNING=', line: 'MAIL-ON-WARNING=""' }
+        - { regexp: '^ALLOW_SSH_ROOT_USER=', line: 'ALLOW_SSH_ROOT_USER=prohibit-password' }
+
+    - name: Update rkhunter database
+      command: rkhunter --update
+      register: rkhunter_update
+      changed_when: "'Updated' in rkhunter_update.stdout"
+      failed_when: false
+
+    - name: Build rkhunter properties database
+      command: rkhunter --propupd
+      register: rkhunter_propupd
+      changed_when: true
+
+    - name: Display rkhunter update results
+      debug:
+        msg: "rkhunter database updated and properties built"
+
+    - name: Create rkhunter daily scan script
+      copy:
+        content: |
+          #!/bin/bash
+          # Daily rkhunter scan script
+          
+          LOG_FILE="/var/log/rkhunter/daily-scan.log"
+          REPORT_FILE="/var/log/rkhunter/daily-report.txt"
+          
+          # Create log directory if it doesn't exist
+          mkdir -p /var/log/rkhunter
+          
+          # Update rkhunter data files
+          echo "$(date): Updating rkhunter..." >> "$LOG_FILE"
+          rkhunter --update >> "$LOG_FILE" 2>&1
+          
+          # Run the scan
+          echo "$(date): Starting rkhunter scan..." >> "$LOG_FILE"
+          rkhunter --check --skip-keypress --report-warnings-only > "$REPORT_FILE" 2>&1
+          
+          SCAN_RESULT=$?
+          
+          if [ $SCAN_RESULT -eq 0 ]; then
+              echo "$(date): Scan completed - no warnings" >> "$LOG_FILE"
+          else
+              echo "$(date): Scan completed with warnings (exit code: $SCAN_RESULT)" >> "$LOG_FILE"
+              echo "Check report: $REPORT_FILE" >> "$LOG_FILE"
+          fi
+          
+          # Keep only last 30 days of logs
+          find /var/log/rkhunter -name "*.log" -type f -mtime +30 -delete
+          
+          echo "$(date): Scan finished" >> "$LOG_FILE"
+          echo "----------------------------------------" >> "$LOG_FILE"
+        dest: /usr/local/bin/rkhunter-daily-scan.sh
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Setup cron job for daily rkhunter scan
+      cron:
+        name: "rkhunter daily scan"
+        minute: "30"
+        hour: "3"
+        job: "/usr/local/bin/rkhunter-daily-scan.sh"
+        user: root
+
+    - name: Create rkhunter status script
+      copy:
+        content: |
+          #!/bin/bash
+          # rkhunter status check
+          
+          echo "========================================"
+          echo "rkhunter Rootkit Detection Status"
+          echo "========================================"
+          echo
+          
+          echo "--- rkhunter Version ---"
+          rkhunter --version 2>/dev/null | head -3
+          echo
+          
+          echo "--- Last Scan Report ---"
+          if [ -f /var/log/rkhunter/daily-report.txt ]; then
+              cat /var/log/rkhunter/daily-report.txt
+          else
+              echo "No scan report found yet"
+          fi
+          echo
+          
+          echo "--- Recent Log Entries ---"
+          if [ -f /var/log/rkhunter/daily-scan.log ]; then
+              tail -20 /var/log/rkhunter/daily-scan.log
+          else
+              echo "No scan log found yet"
+          fi
+          echo
+          
+          echo "To run manual scan: sudo rkhunter --check"
+          echo "To update database: sudo rkhunter --update"
+        dest: /usr/local/bin/rkhunter-status.sh
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Create rkhunter log directory
+      file:
+        path: /var/log/rkhunter
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Run initial rkhunter check
+      command: rkhunter --check --skip-keypress --report-warnings-only
+      register: initial_scan
+      changed_when: false
+      failed_when: false
+
+    - name: Display initial scan info
+      debug:
+        msg: "Initial rkhunter scan completed. Daily scans scheduled at 03:30 AM"

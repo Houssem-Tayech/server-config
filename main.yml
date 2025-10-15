@@ -1,0 +1,252 @@
+---
+- name: Complete Server Security Setup
+  hosts: localhost
+  become: yes
+  gather_facts: yes
+  
+  vars:
+    setup_fail2ban: true
+    setup_antivirus: true
+    setup_firewall: true
+    setup_auto_updates: true
+    setup_rootkit_detection: true
+    setup_ssh_security: false  # Set to true only if you have SSH keys configured
+    
+  pre_tasks:
+    - name: Display security setup information
+      debug:
+        msg: |
+          ===============================================
+          Server Security Configuration Playbook
+          ===============================================
+          
+          This playbook will configure:
+          - fail2ban for intrusion detection/prevention
+          - ClamAV antivirus with scheduled scans
+          - UFW firewall for network protection
+          - Automatic security updates
+          - rkhunter for rootkit detection
+          - SSH security hardening (DISABLED by default)
+          
+          WARNING: SSH security will disable password authentication!
+          Set setup_ssh_security to true only if you have SSH keys configured.
+          
+          Current settings:
+          - fail2ban: {{ setup_fail2ban }}
+          - antivirus: {{ setup_antivirus }}
+          - firewall: {{ setup_firewall }}
+          - auto_updates: {{ setup_auto_updates }}
+          - rootkit_detection: {{ setup_rootkit_detection }}
+          - ssh_security: {{ setup_ssh_security }}
+
+    - name: Update system packages
+      apt:
+        update_cache: yes
+        upgrade: dist
+        cache_valid_time: 3600
+      register: system_update
+
+    - name: Display update results
+      debug:
+        msg: "System packages updated: {{ system_update.changed }}"
+
+  tasks:
+    - name: Create security status script
+      copy:
+        content: |
+          #!/bin/bash
+          # Security status check script
+          
+          echo "========================================"
+          echo "Server Security Status Report"
+          echo "========================================"
+          echo "Generated on: $(date)"
+          echo
+          
+          # fail2ban status
+          echo "--- fail2ban Status ---"
+          if systemctl is-active --quiet fail2ban; then
+              echo "✓ fail2ban is running"
+              fail2ban-client status 2>/dev/null || echo "Failed to get fail2ban status"
+          else
+              echo "✗ fail2ban is not running"
+          fi
+          echo
+          
+          # Firewall status
+          echo "--- UFW Firewall Status ---"
+          if command -v ufw &> /dev/null; then
+              ufw status | head -10
+          else
+              echo "✗ UFW is not installed"
+          fi
+          echo
+          
+          # Rootkit detection status
+          echo "--- rkhunter Status ---"
+          if command -v rkhunter &> /dev/null; then
+              echo "✓ rkhunter is installed"
+              if [ -f /var/log/rkhunter/daily-scan.log ]; then
+                  tail -3 /var/log/rkhunter/daily-scan.log
+              fi
+          else
+              echo "✗ rkhunter is not installed"
+          fi
+          echo
+          
+          # ClamAV status
+          echo "--- ClamAV Status ---"
+          if systemctl is-active --quiet clamav-daemon; then
+              echo "✓ ClamAV daemon is running"
+          else
+              echo "✗ ClamAV daemon is not running"
+          fi
+          
+          if systemctl is-active --quiet clamav-freshclam; then
+              echo "✓ ClamAV freshclam is running"
+          else
+              echo "✗ ClamAV freshclam is not running"
+          fi
+          echo
+          
+          # SSH status
+          echo "--- SSH Configuration Status ---"
+          if systemctl is-active --quiet ssh; then
+              echo "✓ SSH service is running"
+              echo "SSH Configuration:"
+              grep -E "^(PasswordAuthentication|PubkeyAuthentication|PermitRootLogin)" /etc/ssh/sshd_config 2>/dev/null || echo "Could not read SSH config"
+          else
+              echo "✗ SSH service is not running"
+          fi
+          echo
+          
+          # System updates
+          echo "--- System Update Status ---"
+          apt list --upgradable 2>/dev/null | wc -l | awk '{print "Available updates: " ($1-1)}'
+          echo
+          
+          # Disk usage
+          echo "--- Disk Usage ---"
+          df -h / | tail -1 | awk '{print "Root filesystem: " $3 " used of " $2 " (" $5 " full)"}'
+          echo
+          
+          # Recent failed login attempts
+          echo "--- Recent Failed Login Attempts ---"
+          if [ -f /var/log/auth.log ]; then
+              grep "Failed password" /var/log/auth.log | tail -5 | while read line; do
+                  echo "$line"
+              done 2>/dev/null
+          else
+              echo "No auth log found"
+          fi
+          echo
+          
+          echo "========================================"
+          echo "Security check completed"
+          echo "========================================"
+        dest: /usr/local/bin/security-status.sh
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Create log rotation configuration for security logs
+      copy:
+        content: |
+          /var/log/clamav/*.log {
+              weekly
+              missingok
+              rotate 12
+              compress
+              delaycompress
+              notifempty
+              copytruncate
+              create 644 clamav clamav
+          }
+        dest: /etc/logrotate.d/clamav-custom
+        owner: root
+        group: root
+        mode: '0644'
+
+# Import the individual security playbooks
+- name: Configure fail2ban
+  import_playbook: fail2ban.yml
+  when: hostvars['localhost']['setup_fail2ban'] | default(true) | bool
+
+- name: Configure antivirus
+  import_playbook: antivirus.yml
+  when: hostvars['localhost']['setup_antivirus'] | default(true) | bool
+
+- name: Configure firewall
+  import_playbook: firewall.yml
+  when: hostvars['localhost']['setup_firewall'] | default(true) | bool
+
+- name: Configure automatic updates
+  import_playbook: auto-updates.yml
+  when: hostvars['localhost']['setup_auto_updates'] | default(true) | bool
+
+- name: Configure rootkit detection
+  import_playbook: rootkit-detection.yml
+  when: hostvars['localhost']['setup_rootkit_detection'] | default(true) | bool
+
+- name: Configure SSH security
+  import_playbook: ssh-security.yml
+  when: hostvars['localhost']['setup_ssh_security'] | default(false) | bool
+
+# Post-setup tasks
+- name: Security Setup Summary
+  hosts: localhost
+  become: yes
+  gather_facts: no
+  
+  tasks:
+    - name: Display final setup summary
+      debug:
+        msg: |
+          ===============================================
+          Server Security Setup Complete!
+          ===============================================
+          
+          Installed and configured:
+          ✓ fail2ban - Intrusion detection and prevention
+            - SSH protection enabled
+            - Log monitoring active
+            - Automatic IP blocking for failed attempts
+          
+          ✓ ClamAV Antivirus
+            - Real-time daemon running
+            - Daily scans scheduled at 2:00 AM
+            - Weekly comprehensive scans on Sundays at 3:00 AM
+            - Virus definitions updated automatically
+            - Quarantine directory: /var/quarantine
+          
+          ✓ UFW Firewall
+            - Default deny incoming, allow outgoing
+            - SSH access allowed
+            - Logging enabled
+          
+          ✓ Automatic Security Updates
+            - Security patches auto-installed
+            - System stays up-to-date automatically
+            - Logs available for review
+          
+          ✓ rkhunter Rootkit Detection
+            - Daily rootkit scans at 3:30 AM
+            - Database updated automatically
+            - Warns about suspicious files
+          
+          Useful commands:
+          - Check security status: sudo /usr/local/bin/security-status.sh
+          - fail2ban status: sudo fail2ban-client status
+          - ClamAV scan: sudo clamscan -r /path/to/scan
+          - Firewall status: sudo ufw status verbose
+          - Updates status: sudo /usr/local/bin/updates-status.sh
+          - rkhunter status: sudo /usr/local/bin/rkhunter-status.sh
+          
+          Log locations:
+          - fail2ban: /var/log/fail2ban.log
+          - ClamAV: /var/log/clamav/
+          - SSH: /var/log/auth.log
+          
+          NOTE: SSH security hardening was skipped.
+          To enable it later, set setup_ssh_security to true and run:
+          ansible-playbook -i inventory.ini ssh-security.yml

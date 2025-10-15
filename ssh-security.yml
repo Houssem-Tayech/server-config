@@ -1,0 +1,252 @@
+---
+- name: Configure SSH for key-only authentication
+  hosts: localhost
+  become: yes
+  vars:
+    ssh_config_file: /etc/ssh/sshd_config
+    ssh_backup_dir: /etc/ssh/backup
+    
+  tasks:
+    - name: Create SSH backup directory
+      file:
+        path: "{{ ssh_backup_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Backup original SSH configuration
+      copy:
+        src: "{{ ssh_config_file }}"
+        dest: "{{ ssh_backup_dir }}/sshd_config.backup.{{ ansible_date_time.epoch }}"
+        remote_src: yes
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Ensure SSH directory exists for current user
+      file:
+        path: "/home/{{ ansible_user }}/.ssh"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0700'
+      when: ansible_user is defined and ansible_user != "root"
+
+    - name: Ensure SSH directory exists for root
+      file:
+        path: "/root/.ssh"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Check if authorized_keys exists for current user
+      stat:
+        path: "/home/{{ ansible_user }}/.ssh/authorized_keys"
+      register: user_authorized_keys
+      when: ansible_user is defined and ansible_user != "root"
+
+    - name: Check if authorized_keys exists for root
+      stat:
+        path: "/root/.ssh/authorized_keys"
+      register: root_authorized_keys
+
+    - name: Warning about SSH key requirement
+      debug:
+        msg: |
+          WARNING: This playbook will disable password authentication.
+          Make sure you have SSH keys configured before running this!
+          
+          To add your SSH key, run:
+          ssh-copy-id user@server
+          
+          Or manually add your public key to ~/.ssh/authorized_keys
+
+    - name: Pause for user confirmation
+      pause:
+        prompt: |
+          Press ENTER to continue only if you have SSH keys configured.
+          Press Ctrl+C and then 'a' to abort if you need to set up SSH keys first.
+
+    - name: Disable password authentication
+      lineinfile:
+        path: "{{ ssh_config_file }}"
+        regexp: '^#?PasswordAuthentication'
+        line: 'PasswordAuthentication no'
+        state: present
+        backup: yes
+      notify: restart ssh
+
+    - name: Disable challenge response authentication
+      lineinfile:
+        path: "{{ ssh_config_file }}"
+        regexp: '^#?ChallengeResponseAuthentication'
+        line: 'ChallengeResponseAuthentication no'
+        state: present
+      notify: restart ssh
+
+    - name: Disable PAM authentication
+      lineinfile:
+        path: "{{ ssh_config_file }}"
+        regexp: '^#?UsePAM'
+        line: 'UsePAM no'
+        state: present
+      notify: restart ssh
+
+    - name: Enable public key authentication
+      lineinfile:
+        path: "{{ ssh_config_file }}"
+        regexp: '^#?PubkeyAuthentication'
+        line: 'PubkeyAuthentication yes'
+        state: present
+      notify: restart ssh
+
+    - name: Disable root login via password
+      lineinfile:
+        path: "{{ ssh_config_file }}"
+        regexp: '^#?PermitRootLogin'
+        line: 'PermitRootLogin prohibit-password'
+        state: present
+      notify: restart ssh
+
+    - name: Disable empty passwords
+      lineinfile:
+        path: "{{ ssh_config_file }}"
+        regexp: '^#?PermitEmptyPasswords'
+        line: 'PermitEmptyPasswords no'
+        state: present
+      notify: restart ssh
+
+    - name: Set maximum authentication attempts
+      lineinfile:
+        path: "{{ ssh_config_file }}"
+        regexp: '^#?MaxAuthTries'
+        line: 'MaxAuthTries 3'
+        state: present
+      notify: restart ssh
+
+    - name: Set client alive interval
+      lineinfile:
+        path: "{{ ssh_config_file }}"
+        regexp: '^#?ClientAliveInterval'
+        line: 'ClientAliveInterval 300'
+        state: present
+      notify: restart ssh
+
+    - name: Set client alive count max
+      lineinfile:
+        path: "{{ ssh_config_file }}"
+        regexp: '^#?ClientAliveCountMax'
+        line: 'ClientAliveCountMax 2'
+        state: present
+      notify: restart ssh
+
+    - name: Disable X11 forwarding
+      lineinfile:
+        path: "{{ ssh_config_file }}"
+        regexp: '^#?X11Forwarding'
+        line: 'X11Forwarding no'
+        state: present
+      notify: restart ssh
+
+    - name: Set login grace time
+      lineinfile:
+        path: "{{ ssh_config_file }}"
+        regexp: '^#?LoginGraceTime'
+        line: 'LoginGraceTime 60'
+        state: present
+      notify: restart ssh
+
+    - name: Use strong ciphers
+      lineinfile:
+        path: "{{ ssh_config_file }}"
+        regexp: '^#?Ciphers'
+        line: 'Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr'
+        state: present
+      notify: restart ssh
+
+    - name: Use strong MACs
+      lineinfile:
+        path: "{{ ssh_config_file }}"
+        regexp: '^#?MACs'
+        line: 'MACs hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-512'
+        state: present
+      notify: restart ssh
+
+    - name: Use strong key exchange algorithms
+      lineinfile:
+        path: "{{ ssh_config_file }}"
+        regexp: '^#?KexAlgorithms'
+        line: 'KexAlgorithms curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256'
+        state: present
+      notify: restart ssh
+
+    - name: Validate SSH configuration
+      command: sshd -t
+      register: ssh_config_test
+      changed_when: false
+
+    - name: Display SSH configuration test results
+      debug:
+        msg: "SSH configuration is valid"
+      when: ssh_config_test.rc == 0
+
+    - name: Create SSH key generation script for users
+      copy:
+        content: |
+          #!/bin/bash
+          # Script to help users generate SSH keys
+          
+          echo "SSH Key Generation Script"
+          echo "========================="
+          echo
+          
+          if [ ! -f ~/.ssh/id_rsa ] && [ ! -f ~/.ssh/id_ed25519 ]; then
+              echo "No SSH keys found. Generating new ED25519 key..."
+              read -p "Enter your email address: " email
+              ssh-keygen -t ed25519 -C "$email" -f ~/.ssh/id_ed25519
+              echo
+              echo "SSH key generated successfully!"
+              echo "Your public key is:"
+              cat ~/.ssh/id_ed25519.pub
+              echo
+              echo "Add this public key to your server's ~/.ssh/authorized_keys file"
+          else
+              echo "SSH keys already exist:"
+              ls -la ~/.ssh/id_*
+              echo
+              echo "Your public keys:"
+              for key in ~/.ssh/id_*.pub; do
+                  if [ -f "$key" ]; then
+                      echo "=== $key ==="
+                      cat "$key"
+                      echo
+                  fi
+              done
+          fi
+        dest: /usr/local/bin/generate-ssh-key.sh
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Display final security message
+      debug:
+        msg: |
+          SSH security configuration completed!
+          
+          IMPORTANT SECURITY NOTES:
+          1. Password authentication is now DISABLED
+          2. Only SSH key authentication is allowed
+          3. Root login with password is prohibited
+          4. Strong ciphers and algorithms are enforced
+          
+          To generate SSH keys, users can run: /usr/local/bin/generate-ssh-key.sh
+          
+          Make sure you can connect via SSH keys before closing this session!
+
+  handlers:
+    - name: restart ssh
+      systemd:
+        name: ssh
+        state: restarted

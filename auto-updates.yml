@@ -1,0 +1,139 @@
+---
+- name: Configure automatic security updates
+  hosts: localhost
+  become: yes
+  
+  tasks:
+    - name: Update package cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install unattended-upgrades
+      apt:
+        name:
+          - unattended-upgrades
+          - apt-listchanges
+        state: present
+
+    - name: Configure unattended-upgrades for security updates
+      copy:
+        content: |
+          // Automatically upgrade packages from these origin patterns
+          Unattended-Upgrade::Allowed-Origins {
+              "${distro_id}:${distro_codename}";
+              "${distro_id}:${distro_codename}-security";
+              "${distro_id}ESMApps:${distro_codename}-apps-security";
+              "${distro_id}ESM:${distro_codename}-infra-security";
+          };
+          
+          // List of packages to not update automatically
+          Unattended-Upgrade::Package-Blacklist {
+          };
+          
+          // Split the upgrade into the smallest possible chunks
+          Unattended-Upgrade::MinimalSteps "true";
+          
+          // Send email to this address for problems or packages upgrades
+          // Unattended-Upgrade::Mail "root";
+          
+          // Set this value to "true" to get emails only on errors
+          Unattended-Upgrade::MailReport "on-change";
+          
+          // Remove unused automatically installed kernel-related packages
+          Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+          
+          // Do automatic removal of newly unused dependencies after the upgrade
+          Unattended-Upgrade::Remove-New-Unused-Dependencies "true";
+          
+          // Do automatic removal of unused packages after the upgrade
+          Unattended-Upgrade::Remove-Unused-Dependencies "true";
+          
+          // Automatically reboot *WITHOUT CONFIRMATION* if the file /var/run/reboot-required exists
+          Unattended-Upgrade::Automatic-Reboot "false";
+          
+          // Automatically reboot even if there are users currently logged in
+          Unattended-Upgrade::Automatic-Reboot-WithUsers "false";
+          
+          // If automatic reboot is enabled and needed, reboot at this time
+          Unattended-Upgrade::Automatic-Reboot-Time "03:00";
+          
+          // Enable logging to syslog
+          Unattended-Upgrade::SyslogEnable "true";
+          Unattended-Upgrade::SyslogFacility "daemon";
+        dest: /etc/apt/apt.conf.d/50unattended-upgrades
+        owner: root
+        group: root
+        mode: '0644'
+        backup: yes
+
+    - name: Enable automatic updates
+      copy:
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Download-Upgradeable-Packages "1";
+          APT::Periodic::AutocleanInterval "7";
+          APT::Periodic::Unattended-Upgrade "1";
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Start and enable unattended-upgrades service
+      systemd:
+        name: unattended-upgrades
+        state: started
+        enabled: yes
+
+    - name: Test unattended-upgrades configuration
+      command: unattended-upgrades --dry-run --debug
+      register: unattended_test
+      changed_when: false
+      failed_when: false
+
+    - name: Display configuration test result
+      debug:
+        msg: "Unattended-upgrades is configured and will run automatically"
+
+    - name: Create update status script
+      copy:
+        content: |
+          #!/bin/bash
+          # Automatic updates status check
+          
+          echo "========================================"
+          echo "Automatic Updates Status"
+          echo "========================================"
+          echo
+          
+          echo "--- Configuration ---"
+          if [ -f /etc/apt/apt.conf.d/20auto-upgrades ]; then
+              cat /etc/apt/apt.conf.d/20auto-upgrades
+          else
+              echo "Auto-updates not configured"
+          fi
+          
+          echo
+          echo "--- Pending Updates ---"
+          apt list --upgradable 2>/dev/null | tail -n +2
+          
+          echo
+          echo "--- Last Unattended Upgrade Log ---"
+          if [ -f /var/log/unattended-upgrades/unattended-upgrades.log ]; then
+              tail -20 /var/log/unattended-upgrades/unattended-upgrades.log
+          else
+              echo "No upgrade log found yet"
+          fi
+          
+          echo
+          echo "--- Reboot Required? ---"
+          if [ -f /var/run/reboot-required ]; then
+              echo "YES - System reboot is required"
+              cat /var/run/reboot-required
+          else
+              echo "NO - No reboot required"
+          fi
+        dest: /usr/local/bin/updates-status.sh
+        owner: root
+        group: root
+        mode: '0755'

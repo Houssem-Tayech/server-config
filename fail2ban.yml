@@ -1,0 +1,152 @@
+---
+- name: Install and configure fail2ban
+  hosts: localhost
+  become: yes
+  vars:
+    fail2ban_config_dir: /etc/fail2ban
+    fail2ban_jail_local: "{{ fail2ban_config_dir }}/jail.local"
+    
+  tasks:
+    - name: Update package cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install fail2ban
+      apt:
+        name: fail2ban
+        state: present
+
+    - name: Create fail2ban jail.local configuration
+      copy:
+        content: |
+          [DEFAULT]
+          # Ban hosts for one hour:
+          bantime = 3600
+          
+          # Override /etc/fail2ban/jail.d/00-firewalld.conf:
+          banaction = iptables-multiport
+          
+          # A host is banned if it has generated "maxretry" during the last "findtime"
+          # seconds.
+          findtime = 600
+          maxretry = 5
+          
+          # "ignoreip" can be a list of IP addresses, CIDR masks or DNS hosts.
+          # Fail2ban will not ban a host which matches an address in this list.
+          ignoreip = 127.0.0.1/8 ::1
+          
+          [sshd]
+          enabled = true
+          port = ssh
+          filter = sshd
+          logpath = /var/log/auth.log
+          maxretry = 3
+          bantime = 1800
+          findtime = 300
+          
+          [apache-auth]
+          enabled = false
+          
+          [apache-badbots]
+          enabled = false
+          
+          [apache-noscript]
+          enabled = false
+          
+          [apache-overflows]
+          enabled = false
+          
+          [apache-nohome]
+          enabled = false
+          
+          [apache-botsearch]
+          enabled = false
+          
+          [apache-fakegooglebot]
+          enabled = false
+          
+          [apache-modsecurity]
+          enabled = false
+          
+          [apache-shellshock]
+          enabled = false
+          
+          [nginx-http-auth]
+          enabled = false
+          
+          [nginx-limit-req]
+          enabled = false
+          
+          [nginx-botsearch]
+          enabled = false
+          
+          [php-url-fopen]
+          enabled = false
+          
+          [suhosin]
+          enabled = false
+          
+          [lighttpd-auth]
+          enabled = false
+          
+          [roundcube-auth]
+          enabled = false
+          
+          [openwebmail]
+          enabled = false
+          
+          [horde]
+          enabled = false
+          
+          [groupoffice]
+          enabled = false
+          
+          [sogo-auth]
+          enabled = false
+          
+          [tine20]
+          enabled = false
+          
+          [drupal-auth]
+          enabled = false
+          
+          [guacamole]
+          enabled = false
+          
+          [monit]
+          enabled = false
+          
+          [webmin-auth]
+          enabled = false
+          
+          [froxlor-auth]
+          enabled = false
+        dest: "{{ fail2ban_jail_local }}"
+        owner: root
+        group: root
+        mode: '0644'
+        backup: yes
+      notify: restart fail2ban
+
+    - name: Start and enable fail2ban service
+      systemd:
+        name: fail2ban
+        state: started
+        enabled: yes
+        daemon_reload: yes
+
+    - name: Check fail2ban status
+      command: fail2ban-client status
+      register: fail2ban_status
+      changed_when: false
+
+    - name: Display fail2ban status
+      debug:
+        var: fail2ban_status.stdout_lines
+
+  handlers:
+    - name: restart fail2ban
+      systemd:
+        name: fail2ban
+        state: restarted

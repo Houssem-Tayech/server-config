@@ -1,0 +1,89 @@
+---
+- name: Install and configure UFW firewall
+  hosts: localhost
+  become: yes
+  vars:
+    ufw_ssh_port: 22
+    ufw_allowed_ports: []  # Add custom ports here, e.g., [80, 443, 8080]
+    
+  tasks:
+    - name: Update package cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install UFW
+      apt:
+        name: ufw
+        state: present
+
+    - name: Reset UFW to default settings
+      ufw:
+        state: reset
+      ignore_errors: yes
+
+    - name: Set UFW default policies
+      ufw:
+        direction: "{{ item.direction }}"
+        policy: "{{ item.policy }}"
+      loop:
+        - { direction: 'incoming', policy: 'deny' }
+        - { direction: 'outgoing', policy: 'allow' }
+        - { direction: 'routed', policy: 'deny' }
+
+    - name: Allow SSH through UFW
+      ufw:
+        rule: allow
+        port: "{{ ufw_ssh_port }}"
+        proto: tcp
+        comment: 'SSH access'
+
+    - name: Allow additional ports if specified
+      ufw:
+        rule: allow
+        port: "{{ item }}"
+        proto: tcp
+      loop: "{{ ufw_allowed_ports }}"
+      when: ufw_allowed_ports | length > 0
+
+    - name: Enable UFW logging
+      ufw:
+        logging: 'on'
+
+    - name: Enable UFW
+      ufw:
+        state: enabled
+
+    - name: Check UFW status
+      command: ufw status verbose
+      register: ufw_status
+      changed_when: false
+
+    - name: Display UFW status
+      debug:
+        var: ufw_status.stdout_lines
+
+    - name: Create UFW status check script
+      copy:
+        content: |
+          #!/bin/bash
+          # UFW Firewall status check
+          
+          echo "========================================"
+          echo "UFW Firewall Status"
+          echo "========================================"
+          echo
+          
+          if command -v ufw &> /dev/null; then
+              ufw status verbose
+          else
+              echo "UFW is not installed"
+          fi
+          
+          echo
+          echo "Active connections:"
+          ss -tunap | grep ESTAB | head -10
+        dest: /usr/local/bin/ufw-status.sh
+        owner: root
+        group: root
+        mode: '0755'
